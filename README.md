@@ -26,6 +26,23 @@ The web interface supports multiple image dithering algorithms and allows you to
 
 [View Documentation](docs/develop.md).
 
+### Build Outputs
+
+Building the nRF52811 firmware (via `make -f Makefile.nRF52`, or the GitHub Actions workflow) produces four artifacts with distinct roles. The raw application image lands in `_build/`; the packages derived from it land in `dist/`:
+
+| Output | Directory | Role |
+|---|---|---|
+| `nrf52811_xxaa.hex` | `_build/` | **Application firmware only** (linked at `0x19000`). Used for app-only flashing/debugging and as the payload inside the OTA package. |
+| `nrf52811_xxaa-settings.hex` | `dist/` | **Bootloader settings page**: stores the application's CRC32, application version, bootloader version and firmware size. The bootloader needs this to validate and boot the app, so it must be regenerated whenever the application changes. |
+| `nrf52811_xxaa-full.hex` | `dist/` | **Full merged image**: SoftDevice (S112) + bootloader + application + settings in a single file. Flash it to a blank board in one `nrfjprog --chiperase` programming step. |
+| `nrf52811_xxaa-ota.zip` | `dist/` | **DFU/OTA update package** (application + init packet, signed with `tools/priv.pem`). Used to upgrade an already-bootloaded device over Bluetooth, via the web interface or the nRF Connect app. |
+
+Which one to use:
+
+- **Provisioning a fresh/blank chip** → flash `nrf52811_xxaa-full.hex` (contains the SoftDevice, bootloader, app and settings all at once).
+- **Flashing the app with a debugger** (SoftDevice already present) → flash `nrf52811_xxaa.hex` together with `nrf52811_xxaa-settings.hex`.
+- **Over-the-air upgrade** → use `nrf52811_xxaa-ota.zip` (`sd-req`/`sd-id` = `0x126`, application version `0x1a`).
+
 ## Acknowledgments
 
 This project uses or references code from the following projects:
