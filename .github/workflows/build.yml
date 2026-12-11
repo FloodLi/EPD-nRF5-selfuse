@@ -1,25 +1,125 @@
 name: Build
 
+# -----------------------------------------------------------------------------
+# Phase 1 — GitHub Actions firmware build & packaging
+# -----------------------------------------------------------------------------
+# Builds the nRF52811 firmware with arm-none-eabi-gcc (Makefile.nRF52) and,
+# on top of the raw .hex, produces the OTA package + full merged image that
+# tools/make-ota-nrf52.bat builds on Windows:
+#   _build/nrf52811_xxaa.hex        raw application hex
+#   dist/nrf52811_xxaa-ota.zip      DFU/OTA package (phone / web updater)
+#   dist/nrf52811_xxaa-full.hex     SoftDevice + Bootloader + App + Settings
+#   dist/nrf52811_xxaa-settings.hex bootloader settings page
+#
+# Toolchain: GCC 9-2020-q2 via carlosperate/arm-none-eabi-gcc-action, matching
+# the upstream dx838/EPD-nRF5_v1.10 build and Nordic's tested compiler for
+# SDK 17.1.0. Do NOT use Ubuntu's apt gcc-arm-none-eabi: on ubuntu-latest it is
+# GCC 13+, which defaults to -fno-common and fails to link this older SDK
+# (multiple-definition on common symbols).
+#
+# The original Windows/MSYS2 emulator build is kept (commented out) below so it
+# can be restored if the GUI emulator is still needed.
+# -----------------------------------------------------------------------------
+
 on:
-  push:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      - name: Install MSYS2
-        uses: msys2/setup-msys2@v2
+
+      - name: Install ARM GCC (GCC 9-2020-q2)
+        id: arm-none-eabi-gcc-action
+        uses: carlosperate/arm-none-eabi-gcc-action@v1
         with:
-          update: true
-          install: >-
-            make
-            mingw-w64-x86_64-gcc
-      - name: Build
-        run: make
-      - uses: actions/upload-artifact@v7
+          release: '9-2020-q2'
+
+      - name: Show toolchain version
+        run: arm-none-eabi-gcc --version
+
+      # --- Firmware (GCC) ----------------------------------------------------
+      - name: Build firmware
+        run: make -f Makefile.nRF52
+
+      - name: Show build output
+        run: ls -la _build
+
+      # --- Raw firmware artifact (uploaded early so a later packaging failure
+      #     never costs you the compilable .hex/.bin) -------------------------
+      - name: Upload firmware (raw hex/bin)
+        uses: actions/upload-artifact@v7
         with:
-          name: emulator
-          path: emulator.exe
+          name: nrf52811-firmware
+          path: |
+            _build/nrf52811_xxaa.hex
+            _build/nrf52811_xxaa.bin
+          if-no-files-found: error
+
+      # --- OTA package + full image ----------------------------------------
+      # nrfutil 6.x (legacy) is the only line that still ships `pkg generate`
+      # for SDK 17; it requires Python < 3.11, hence the pinned interpreter.
+      # mergehex (Windows-only) is replaced by tools/merge_hex.py (pure Python).
+      - name: Set up Python 3.10 (for legacy nrfutil)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install nrfutil 6.1.7
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-cache-dir "nrfutil==6.1.7"
+          nrfutil version
+
+      - name: Package OTA + full image
+        run: bash tools/ci_package.sh _build/nrf52811_xxaa.hex dist
+
+      - name: Upload packages (OTA + full image)
+        uses: actions/upload-artifact@v7
+        with:
+          name: nrf52811-packages
+          path: |
+            dist/nrf52811_xxaa-ota.zip
+            dist/nrf52811_xxaa-full.hex
+            dist/nrf52811_xxaa-settings.hex
+          if-no-files-found: error
+
+      # --- Release on tag ---------------------------------------------------
+      - name: Attach artifacts to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            _build/nrf52811_xxaa.hex
+            dist/nrf52811_xxaa-ota.zip
+            dist/nrf52811_xxaa-full.hex
+            dist/nrf52811_xxaa-settings.hex
+          generate_release_notes: true
+
+  # ===========================================================================
+  # ORIGINAL Windows/MSYS2 GUI emulator build — disabled in Phase 1.
+  # Kept here (as YAML comments) so it can be restored if the emulator is
+  # still wanted for desktop previewing. To re-enable, uncomment the block and
+  # restore the `on.push` trigger above.
+  # ===========================================================================
+  #
+  # emulator:
+  #   runs-on: windows-latest
+  #   steps:
+  #     - name: Checkout
+  #       uses: actions/checkout@v7
+  #     - name: Install MSYS2
+  #       uses: msys2/setup-msys2@v2
+  #       with:
+  #         update: true
+  #         install: >-
+  #           make
+  #           mingw-w64-x86_64-gcc
+  #     - name: Build
+  #       run: make
+  #     - uses: actions/upload-artifact@v7
+  #       with:
+  #         name: emulator
+  #         path: emulator.exe
