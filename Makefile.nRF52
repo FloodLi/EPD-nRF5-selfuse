@@ -1,0 +1,305 @@
+# =============================================================================
+# Makefile.nRF52 — GCC (arm-none-eabi) firmware build for EPD-nRF5-selfuse
+# -----------------------------------------------------------------------------
+# Target board : nrf52811_xxaa  (192K Flash / 24K RAM, SoftDevice S112 v7.3.0)
+# SDK          : SDK/17.1.0_ddde560
+# Sources      : mirrors Keil/EPD-nRF52.uvprojx, with the GCC toolchain variants:
+#                  Startup : arm_startup_nrf52811.s   -> gcc_startup_nrf52811.S
+#                  Error   : app_error_handler_keil.c -> app_error_handler_gcc.c
+#                  RTT     : SEGGER_RTT_Syscalls_KEIL.c -> SEGGER_RTT_Syscalls_GCC.c
+# Linker       : SDK/17.1.0_ddde560/gcc_nrf52.ld
+#                  (FLASH 0x19000/0x17000, RAM 0x200022d8/0x3d28 — app after BL+SD)
+#
+# NOTE: This file was authored but NOT compiled/tested on the macOS dev machine
+#       on purpose (per plan: builds are done on a separate build machine / CI).
+#
+# Usage (on the build machine, from repo root):
+#   make -f Makefile.nRF52                # build -> _build/nrf52811_xxaa.hex
+#   make -f Makefile.nRF52 clean
+#   make -f Makefile.nRF52 flash_softdevice   # nrfjprog, needs SEGGER/JLink
+#   make -f Makefile.nRF52 flash              # app only (SD must be present)
+#   make -f Makefile.nRF52 erase
+#   make -f Makefile.nRF52 flash_all          # softdevice + app
+#
+# Toolchain (see docs table in PLAN.md / README):
+#   arm-none-eabi-gcc must be on PATH, or set GNU_INSTALL_ROOT + GNU_PREFIX.
+# =============================================================================
+
+# --------------------------------------------------------------------------
+# Toolchain
+# --------------------------------------------------------------------------
+GNU_INSTALL_ROOT ?=
+GNU_PREFIX       ?= arm-none-eabi
+CC      = $(GNU_INSTALL_ROOT)$(GNU_PREFIX)-gcc
+AS      = $(GNU_INSTALL_ROOT)$(GNU_PREFIX)-as
+AR      = $(GNU_INSTALL_ROOT)$(GNU_PREFIX)-ar
+LD      = $(GNU_INSTALL_ROOT)$(GNU_PREFIX)-ld
+NM      = $(GNU_INSTALL_ROOT)$(GNU_PREFIX)-nm
+OBJDUMP = $(GNU_INSTALL_ROOT)$(GNU_PREFIX)-objdump
+OBJCOPY = $(GNU_INSTALL_ROOT)$(GNU_PREFIX)-objcopy
+SIZE    = $(GNU_INSTALL_ROOT)$(GNU_PREFIX)-size
+
+# --------------------------------------------------------------------------
+# Project layout
+# --------------------------------------------------------------------------
+SDK       := SDK/17.1.0_ddde560
+EPD_DIR   := EPD
+GUI_DIR   := GUI
+TARGET    := nrf52811_xxaa
+OUTPUT_DIRECTORY := _build
+
+LINKER_SCRIPT := $(SDK)/gcc_nrf52.ld
+
+# SoftDevice / bootloader hex (for merge / flashing)
+SOFTDEVICE_HEX := $(SDK)/components/softdevice/s112/hex/s112_nrf52_7.3.0_softdevice.hex
+BOOTLOADER_HEX := tools/bootloader/bl_nrf52811_xxaa_s112.hex
+
+# --------------------------------------------------------------------------
+# Source files (mirrors Keil/EPD-nRF52.uvprojx)
+# --------------------------------------------------------------------------
+SRC_FILES := \
+  main.c \
+  $(EPD_DIR)/EPD_config.c \
+  $(EPD_DIR)/EPD_driver.c \
+  $(EPD_DIR)/EPD_service.c \
+  $(EPD_DIR)/UC81xx.c \
+  $(EPD_DIR)/SSD16xx.c \
+  $(GUI_DIR)/GUI.c \
+  $(GUI_DIR)/Lunar.c \
+  $(GUI_DIR)/fonts.c \
+  $(GUI_DIR)/u8g2_font.c \
+  $(GUI_DIR)/Adafruit_GFX.c \
+  $(SDK)/components/ble/common/ble_advdata.c \
+  $(SDK)/components/ble/ble_advertising/ble_advertising.c \
+  $(SDK)/components/ble/common/ble_conn_params.c \
+  $(SDK)/components/ble/common/ble_srv_common.c \
+  $(SDK)/components/ble/nrf_ble_gatt/nrf_ble_gatt.c \
+  $(SDK)/components/ble/ble_services/ble_dfu/ble_dfu.c \
+  $(SDK)/components/ble/ble_services/ble_dfu/ble_dfu_unbonded.c \
+  $(SDK)/integration/nrfx/legacy/nrf_drv_clock.c \
+  $(SDK)/integration/nrfx/legacy/nrf_drv_spi.c \
+  $(SDK)/modules/nrfx/soc/nrfx_atomic.c \
+  $(SDK)/modules/nrfx/drivers/src/nrfx_clock.c \
+  $(SDK)/modules/nrfx/drivers/src/nrfx_gpiote.c \
+  $(SDK)/modules/nrfx/drivers/src/prs/nrfx_prs.c \
+  $(SDK)/modules/nrfx/drivers/src/nrfx_spi.c \
+  $(SDK)/modules/nrfx/drivers/src/nrfx_spim.c \
+  $(SDK)/modules/nrfx/drivers/src/nrfx_wdt.c \
+  $(SDK)/components/libraries/util/app_error.c \
+  $(SDK)/components/libraries/util/app_error_handler_gcc.c \
+  $(SDK)/components/libraries/util/app_error_weak.c \
+  $(SDK)/components/libraries/scheduler/app_scheduler.c \
+  $(SDK)/components/libraries/timer/app_timer2.c \
+  $(SDK)/components/libraries/util/app_util_platform.c \
+  $(SDK)/components/libraries/timer/drv_rtc.c \
+  $(SDK)/components/libraries/fds/fds.c \
+  $(SDK)/components/libraries/util/nrf_assert.c \
+  $(SDK)/components/libraries/atomic_fifo/nrf_atfifo.c \
+  $(SDK)/components/libraries/atomic_flags/nrf_atflags.c \
+  $(SDK)/components/libraries/atomic/nrf_atomic.c \
+  $(SDK)/components/libraries/balloc/nrf_balloc.c \
+  $(SDK)/components/libraries/bootloader/dfu/nrf_dfu_svci.c \
+  $(SDK)/external/fprintf/nrf_fprintf.c \
+  $(SDK)/external/fprintf/nrf_fprintf_format.c \
+  $(SDK)/components/libraries/fstorage/nrf_fstorage.c \
+  $(SDK)/components/libraries/fstorage/nrf_fstorage_sd.c \
+  $(SDK)/components/libraries/memobj/nrf_memobj.c \
+  $(SDK)/components/libraries/pwr_mgmt/nrf_pwr_mgmt.c \
+  $(SDK)/components/libraries/ringbuf/nrf_ringbuf.c \
+  $(SDK)/components/libraries/experimental_section_vars/nrf_section_iter.c \
+  $(SDK)/components/libraries/sortlist/nrf_sortlist.c \
+  $(SDK)/components/libraries/strerror/nrf_strerror.c \
+  $(SDK)/components/libraries/log/src/nrf_log_backend_rtt.c \
+  $(SDK)/components/libraries/log/src/nrf_log_backend_serial.c \
+  $(SDK)/components/libraries/log/src/nrf_log_default_backends.c \
+  $(SDK)/components/libraries/log/src/nrf_log_frontend.c \
+  $(SDK)/components/libraries/log/src/nrf_log_str_formatter.c \
+  $(SDK)/external/segger_rtt/SEGGER_RTT.c \
+  $(SDK)/external/segger_rtt/SEGGER_RTT_Syscalls_GCC.c \
+  $(SDK)/external/segger_rtt/SEGGER_RTT_printf.c \
+  $(SDK)/components/softdevice/common/nrf_sdh.c \
+  $(SDK)/components/softdevice/common/nrf_sdh_ble.c \
+  $(SDK)/components/softdevice/common/nrf_sdh_soc.c \
+  $(SDK)/modules/nrfx/mdk/system_nrf52.c
+
+# GCC-specific startup (capital .S so the preprocessor runs on it)
+ASM_SRC_FILES := $(SDK)/modules/nrfx/mdk/gcc_startup_nrf52811.S
+
+# --------------------------------------------------------------------------
+# Include paths (mirrors Keil/EPD-nRF52.uvprojx)
+# --------------------------------------------------------------------------
+INC_FOLDERS := \
+  . \
+  $(EPD_DIR) \
+  $(GUI_DIR) \
+  $(SDK) \
+  $(SDK)/components/ble/common \
+  $(SDK)/components/ble/ble_advertising \
+  $(SDK)/components/ble/nrf_ble_gatt \
+  $(SDK)/components/ble/ble_services/ble_dfu \
+  $(SDK)/components/libraries/atomic \
+  $(SDK)/components/libraries/atomic_fifo \
+  $(SDK)/components/libraries/atomic_flags \
+  $(SDK)/components/libraries/balloc \
+  $(SDK)/components/libraries/bootloader \
+  $(SDK)/components/libraries/bootloader/ble_dfu \
+  $(SDK)/components/libraries/bootloader/dfu \
+  $(SDK)/components/libraries/delay \
+  $(SDK)/components/libraries/fstorage \
+  $(SDK)/components/libraries/fds \
+  $(SDK)/components/libraries/experimental_section_vars \
+  $(SDK)/components/libraries/log \
+  $(SDK)/components/libraries/log/src \
+  $(SDK)/components/libraries/memobj \
+  $(SDK)/components/libraries/mutex \
+  $(SDK)/components/libraries/pwr_mgmt \
+  $(SDK)/components/libraries/ringbuf \
+  $(SDK)/components/libraries/sortlist \
+  $(SDK)/components/libraries/scheduler \
+  $(SDK)/components/libraries/strerror \
+  $(SDK)/components/libraries/svc \
+  $(SDK)/components/libraries/timer \
+  $(SDK)/components/libraries/util \
+  $(SDK)/components/softdevice/common \
+  $(SDK)/components/softdevice/s112/headers \
+  $(SDK)/components/softdevice/s112/headers/nrf52 \
+  $(SDK)/components/toolchain/cmsis/include \
+  $(SDK)/external/fprintf \
+  $(SDK)/external/segger_rtt \
+  $(SDK)/integration/nrfx \
+  $(SDK)/integration/nrfx/legacy \
+  $(SDK)/modules/nrfx \
+  $(SDK)/modules/nrfx/mdk \
+  $(SDK)/modules/nrfx/drivers/include \
+  $(SDK)/modules/nrfx/hal
+
+INC_PATHS := $(addprefix -I,$(INC_FOLDERS))
+
+# --------------------------------------------------------------------------
+# Preprocessor defines (mirrors Keil/EPD-nRF52.uvprojx)
+# --------------------------------------------------------------------------
+DEFINES := \
+  -DAPP_TIMER_V2 \
+  -DAPP_TIMER_V2_RTC1_ENABLED \
+  -DCONFIG_GPIO_AS_PINRESET \
+  -DDEVELOP_IN_NRF52840 \
+  -DFLOAT_ABI_SOFT \
+  -DNRF52811_XXAA \
+  -DNRFX_COREDEP_DELAY_US_LOOP_CYCLES=3 \
+  -DNRF_DFU_SVCI_ENABLED \
+  -DNRF_DFU_TRANSPORT_BLE=1 \
+  -DNRF_SD_BLE_API_VERSION=7 \
+  -DS112 \
+  -DSOFTDEVICE_PRESENT \
+  -D__HEAP_SIZE=8192 \
+  -D__STACK_SIZE=2048
+
+# --------------------------------------------------------------------------
+# Flags
+# --------------------------------------------------------------------------
+OPT := -Os -g3
+
+CPU_FLAGS := -mcpu=cortex-m4 -mthumb -mabi=aapcs -mfloat-abi=soft
+
+CFLAGS  := $(OPT) $(CPU_FLAGS) $(DEFINES) $(INC_PATHS)
+CFLAGS  += -std=c99
+CFLAGS  += -Wall
+CFLAGS  += -fno-strict-aliasing -fno-builtin -fshort-enums
+CFLAGS  += -ffunction-sections -fdata-sections
+CFLAGS  += -Wno-unused-function -Wno-unused-variable
+CFLAGS  += -MP -MD
+
+ASMFLAGS := $(OPT) $(CPU_FLAGS) $(DEFINES) $(INC_PATHS)
+ASMFLAGS += -x assembler-with-cpp
+
+LDFLAGS := $(OPT) $(CPU_FLAGS)
+LDFLAGS += -T$(LINKER_SCRIPT)
+LDFLAGS += -L$(SDK)/modules/nrfx/mdk
+LDFLAGS += -Wl,--gc-sections
+LDFLAGS += -Wl,-Map=$(OUTPUT_DIRECTORY)/$(TARGET).map
+LDFLAGS += --specs=nano.specs
+
+LIB_FILES := -lc -lnosys -lm
+
+# --------------------------------------------------------------------------
+# Objects
+# --------------------------------------------------------------------------
+C_OBJS   := $(patsubst %.c,$(OUTPUT_DIRECTORY)/%.c.o,$(SRC_FILES))
+ASM_OBJS := $(patsubst %.S,$(OUTPUT_DIRECTORY)/%.S.o,$(ASM_SRC_FILES))
+OBJS     := $(C_OBJS) $(ASM_OBJS)
+
+OUT_ELF := $(OUTPUT_DIRECTORY)/$(TARGET).out
+OUT_HEX := $(OUTPUT_DIRECTORY)/$(TARGET).hex
+OUT_BIN := $(OUTPUT_DIRECTORY)/$(TARGET).bin
+
+# --------------------------------------------------------------------------
+# Rules
+# --------------------------------------------------------------------------
+.PHONY: all clean flash flash_softdevice flash_all erase help
+
+all: $(OUT_HEX) $(OUT_BIN)
+
+$(OUT_ELF): $(OBJS) $(LINKER_SCRIPT)
+	@echo "Linking: $@"
+	$(CC) $(LDFLAGS) $(OBJS) $(LIB_FILES) -o $@
+	$(SIZE) $@
+
+$(OUT_HEX): $(OUT_ELF)
+	@echo "Preparing: $@"
+	$(OBJCOPY) -O ihex $< $@
+
+$(OUT_BIN): $(OUT_ELF)
+	@echo "Preparing: $@"
+	$(OBJCOPY) -O binary $< $@
+
+$(OUTPUT_DIRECTORY)/%.c.o: %.c
+	@mkdir -p $(dir $@)
+	@echo "Compiling: $<"
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(OUTPUT_DIRECTORY)/%.S.o: %.S
+	@mkdir -p $(dir $@)
+	@echo "Assembling: $<"
+	$(CC) $(ASMFLAGS) -c -o $@ $<
+
+clean:
+	rm -rf $(OUTPUT_DIRECTORY)
+
+# --------------------------------------------------------------------------
+# Flashing (requires nrfjprog from Nordic nRF Command Line Tools + J-Link)
+# Marked "optional / unverified" — main path is build + manual flash / CI.
+# --------------------------------------------------------------------------
+NRFJPROG ?= nrfjprog
+NRF_FAMILY := NRF52
+
+flash_softdevice:
+	@echo "Flashing SoftDevice: $(SOFTDEVICE_HEX)"
+	$(NRFJPROG) -f $(NRF_FAMILY) --program $(SOFTDEVICE_HEX) --sectorerase
+	$(NRFJPROG) --reset
+
+flash: $(OUT_HEX)
+	@echo "Flashing application: $(OUT_HEX)"
+	$(NRFJPROG) -f $(NRF_FAMILY) --program $(OUT_HEX) --sectorerase
+	$(NRFJPROG) --reset
+
+flash_all: $(OUT_HEX)
+	@echo "Flashing SoftDevice + application"
+	$(NRFJPROG) -f $(NRF_FAMILY) --program $(SOFTDEVICE_HEX) --sectorerase
+	$(NRFJPROG) -f $(NRF_FAMILY) --program $(OUT_HEX) --sectorerase
+	$(NRFJPROG) --reset
+
+erase:
+	@echo "Erasing all flash"
+	$(NRFJPROG) -f $(NRF_FAMILY) --eraseall
+
+help:
+	@echo "Targets:"
+	@echo "  all (default)  build $(OUT_HEX)"
+	@echo "  clean          remove $(OUTPUT_DIRECTORY)/"
+	@echo "  flash_softdevice  program S112 SoftDevice"
+	@echo "  flash            program application hex"
+	@echo "  flash_all        program SoftDevice + application"
+	@echo "  erase            erase all flash"
+
+# Auto-generated dependency files
+-include $(OBJS:.o=.d)
