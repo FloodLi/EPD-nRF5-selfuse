@@ -47,6 +47,7 @@ Keil/Listings/*
 Keil/Objects/*
 Keil/_build*/
 _build/
+dist/
 
 # Debugger files
 # define exception below if needed
