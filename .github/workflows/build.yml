@@ -5,11 +5,14 @@ name: Build
 # -----------------------------------------------------------------------------
 # Builds the nRF52811 firmware with arm-none-eabi-gcc (Makefile.nRF52) and,
 # on top of the raw .hex, produces the OTA package + full merged image that
-# tools/make-ota-nrf52.bat builds on Windows:
-#   _build/nrf52811_xxaa.hex        raw application hex
-#   dist/nrf52811_xxaa-ota.zip      DFU/OTA package (phone / web updater)
+# tools/make-ota-nrf52.bat builds on Windows.
+#
+# Only two artifacts are uploaded after the build:
 #   dist/nrf52811_xxaa-full.hex     SoftDevice + Bootloader + App + Settings
-#   dist/nrf52811_xxaa-settings.hex bootloader settings page
+#   dist/nrf52811_xxaa-ota.zip      DFU/OTA package (phone / web updater)
+#
+# (The raw application hex and the bootloader settings page are still produced
+# as intermediate inputs for the merge but are not uploaded.)
 #
 # Toolchain: GCC 9-2020-q2 via carlosperate/arm-none-eabi-gcc-action, matching
 # the upstream dx838/EPD-nRF5_v1.10 build and Nordic's tested compiler for
@@ -47,17 +50,6 @@ jobs:
       - name: Show build output
         run: ls -la _build
 
-      # --- Raw firmware artifact (uploaded early so a later packaging failure
-      #     never costs you the compilable .hex/.bin) -------------------------
-      - name: Upload firmware (raw hex/bin)
-        uses: actions/upload-artifact@v7
-        with:
-          name: nrf52811-firmware
-          path: |
-            _build/nrf52811_xxaa.hex
-            _build/nrf52811_xxaa.bin
-          if-no-files-found: error
-
       # --- OTA package + full image ----------------------------------------
       # nrfutil 6.x (legacy) is the only line that still ships `pkg generate`
       # for SDK 17; it requires Python < 3.11, hence the pinned interpreter.
@@ -83,7 +75,6 @@ jobs:
           path: |
             dist/nrf52811_xxaa-ota.zip
             dist/nrf52811_xxaa-full.hex
-            dist/nrf52811_xxaa-settings.hex
           if-no-files-found: error
 
       # --- Release on tag ---------------------------------------------------
@@ -92,10 +83,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            _build/nrf52811_xxaa.hex
             dist/nrf52811_xxaa-ota.zip
             dist/nrf52811_xxaa-full.hex
-            dist/nrf52811_xxaa-settings.hex
           generate_release_notes: true
 
   # ===========================================================================
